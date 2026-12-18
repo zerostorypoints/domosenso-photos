@@ -1,6 +1,7 @@
 """HA-side receiver for sealed album jobs. All credentials stay out of entity state."""
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections import Counter
 from datetime import datetime
@@ -16,7 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .album_files import slides
 from .album_plan import AlbumError, PHOTO_TYPES
-from .album_share import AuthFailed, ShareClient, ShareError, Unreachable, parse_share_url, same_link
+from .album_share import AuthFailed, NoDownload, ShareClient, ShareError, Unreachable, parse_share_url, same_link
 
 API = 'https://app.domosenso.com/api/portal'
 UUID = re.compile('[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
@@ -130,7 +131,12 @@ def assign(record, settings):
 
 
 def summary(record):
-    return dict(id=record['id'], title=record.get('title') or title(record.get('name')),
+    source = record.get('mode')
+    if source == 'thumbnails' and record.get('thumbnail_count', record['photos']) < record['photos']:
+        source = 'mixed'
+    elif source == 'originals' and record.get('decode_fallback', record.get('heic') == 'thumbnails'):
+        source = 'fallback'
+    return dict(source=source, id=record['id'], title=record.get('title') or title(record.get('name')),
                 photos=record['photos'], auto=record.get('auto', True),
                 period=record.get('period', 'multi'), suggested=record.get('suggested', 'multi'),
                 matches=min(record.get('matches', 0), record['photos']))
@@ -155,10 +161,24 @@ async def preview(manager, identity, url, password):
         items = await client.items()
         if len({item.id for item in items}) != album.item_count:
             raise AlbumError('album_changed')
-        times = [item.time for item in items if item.type in PHOTO_TYPES]
-        if not times:
+        photos = [item for item in items if item.type in PHOTO_TYPES]
+        if not photos:
             raise AlbumError('no_photos')
-        return dict(title=title(album.name), photos=len(times), **suggest(times, dt_util.get_default_time_zone()))
+        # The listing alone also works for view-only links. Probe the smallest
+        # photo in memory. Only an explicit permission refusal means previews.
+        sample = min(photos, key=lambda item: item.filesize)
+        try:
+            async with asyncio.timeout(60):
+                raw = await client.original(sample)
+            if not raw or (sample.filesize > 0 and len(raw) != sample.filesize):
+                raise AlbumError('unreachable')
+            source = 'originals'
+        except NoDownload:
+            source = 'thumbnails'
+        times = [item.time for item in photos]
+        return dict(title=title(album.name), photos=len(photos), source=source,
+                    bytes=sum(item.filesize for item in photos),
+                    **suggest(times, dt_util.get_default_time_zone()))
     except AuthFailed:
         raise AlbumError('wrong_password') from None
     except (ShareError, Unreachable, OSError, KeyError, TypeError, IndexError):

@@ -640,3 +640,54 @@ def test_remote_failure_diagnostics_omit_credentials_and_filename(tmp_path, capl
     caplog.clear()
     sync(rec, _failing_client(KeyError(PASSWORD)), tmp_path)
     assert 'stage=login' in caplog.text and PASSWORD not in caplog.text
+
+
+def test_legacy_thumbnail_upgrade_unchanged_listing(tmp_path):
+    items = [item(1), item(2)]
+    denied = FakeClient(items, originals={1: album_share.NoDownload(804)})
+    rec = sync(record(), denied, tmp_path).record
+    folder = tmp_path / rec['path']
+    old = {k: v for k, v in marker(folder).items() if k in MARKER_KEYS}
+    (folder / '.sync.json').write_text(json.dumps(old))
+    allowed = FakeClient(items, originals={1: HEIC, 2: HEIC})
+    upgraded = sync(rec, allowed, tmp_path)
+    assert upgraded.record['mode'] == 'originals'
+    assert upgraded.record['heic'] == 'converted'
+    assert upgraded.record['photos'] == 2 and upgraded.added == upgraded.removed == 0
+    assert upgraded.changed and marker(folder)['items'] == old['items']
+    for name in old['items'].values():
+        assert (folder / name).read_bytes() == album_image.normalize(HEIC, 2560, 85)
+
+
+def test_mixed_album_keeps_originals_and_retries_only_denied_items(tmp_path):
+    one = sync(record(), FakeClient([item(1)]), tmp_path).record
+    items = [item(1), item(2), item(3)]
+    denied = FakeClient(items, originals={2: album_share.NoDownload(804)})
+    rec = sync(one, denied, tmp_path).record
+    folder = tmp_path / rec['path']
+    before = {p.name:p.read_bytes() for p in folder.glob('*.jpg')}
+    denied.calls.clear()
+    again = sync(rec, denied, tmp_path)
+    assert again.record['mode'] == 'thumbnails' and not again.changed
+    assert ('original', 2) in denied.calls and ('thumbnail', 2) not in denied.calls
+    assert {p.name:p.read_bytes() for p in folder.glob('*.jpg')} == before
+    interrupted = FakeClient(items, originals={2: HEIC, 3: album_share.Unreachable('offline')})
+    failed = sync(again.record, interrupted, tmp_path)
+    assert failed.record['status'] == 'unreachable' and failed.record['photos'] == 3
+    assert (folder / 'IMG_0003_3.jpg').read_bytes() == before['IMG_0003_3.jpg']
+    resumed = FakeClient(items, originals={3: HEIC})
+    done = sync(failed.record, resumed, tmp_path)
+    assert done.record['mode'] == 'originals'
+    assert [c for c in resumed.calls if isinstance(c, tuple)] == [('original', 3)]
+    assert ('original', 1) not in interrupted.calls
+
+
+def test_unreadable_replacement_keeps_existing_slide_and_reports_decode_fallback(tmp_path):
+    items = [item(1)]
+    rec = sync(record(), FakeClient(items, originals={1: album_share.NoDownload(804)}), tmp_path).record
+    slide = tmp_path / rec['path'] / 'IMG_0001_1.jpg'
+    previous = slide.read_bytes()
+    broken = sync(rec, FakeClient(items, originals={1: b'not an image'}), tmp_path)
+    assert broken.record['decode_fallback'] and slide.read_bytes() == previous
+    assert broken.record['skipped'] == []  # a playable slide still exists
+    assert broken.record['thumbnail_count'] == 0

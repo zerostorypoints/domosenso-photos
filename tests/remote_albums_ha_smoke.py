@@ -127,6 +127,11 @@ async def main():
             paths = tree(destination)
             hint = await portal.preview(manager, identity, link, PASSWORD)
             check(hint['suggested'] == '2026-01' and hint['photos'] == 1, 'wrong preview date')
+            check(hint.get('source') == 'originals', 'preview missed original access')
+            old.no_download = True
+            limited = await portal.preview(manager, identity, link, PASSWORD)
+            check(limited.get('source') == 'thumbnails', 'preview missed 804')
+            old.no_download = False
             check(tree(destination) == paths, 'preview wrote files')
             other = '20345678-7c5c-43bf-a349-57095266d60f'
             job = sealed_import(identity, other, link)
