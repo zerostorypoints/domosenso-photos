@@ -1,6 +1,7 @@
 {
   "domain": "domosenso_photos",
   "name": "DomoSenso Photos",
+  "categories": ["productivity_information.documents_photos"],
   "codeowners": ["@piotr-dziubecki"],
   "config_flow": true,
   "dependencies": ["application_credentials"],
