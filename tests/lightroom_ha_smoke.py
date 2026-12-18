@@ -14,7 +14,7 @@ from aiohttp import web
 from PIL import Image
 
 from homeassistant import bootstrap, loader
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_entry_oauth2_flow, issue_registry as ir
 from homeassistant.helpers import frame as ha_frame
@@ -401,13 +401,32 @@ async def main():
         from homeassistant.helpers import entity_registry as er
         from homeassistant.helpers.event import async_track_state_change_event
         ent_reg = er.async_get(hass)
+        from homeassistant.components.image import async_get_image
+
+        async def enable_frame(account):
+            images = [e for e in er.async_entries_for_config_entry(ent_reg, account.entry_id)
+                      if e.domain == 'image']
+            check(len(images) == 1 and images[0].disabled, 'expected one opt-in image per Lightroom account')
+            entity_id = images[0].entity_id
+            check(hass.states.get(entity_id) is None, 'Lightroom image visible before opt-in')
+            ent_reg.async_update_entity(entity_id, disabled_by=None)
+            await hass.config_entries.async_reload(account.entry_id)
+            await hass.async_block_till_done()
+            return entity_id
+
+        frame = await enable_frame(entry)
+        check(hass.states.get(frame).state == 'unavailable', 'empty Lightroom frame shows a photo')
         lr_sensor = ent_reg.async_get_entity_id('sensor', DOMAIN, f'{entry.entry_id}_lightroom')
         check(lr_sensor and not ent_reg.async_get_entity_id('sensor', DOMAIN, f'{entry.entry_id}_lightroom_progress'),
               'one Lightroom sensor, no separate progress sensor')
         check(hass.states.get(lr_sensor).attributes.get('progress') is None, f'progress before a sync {hass.states.get(lr_sensor)}')
+        # Stay on the HA loop so worker scheduling cannot reorder the observed sensor events.
+        @callback
+        def record_progress(event):
+            seen.append(dict(event.data['new_state'].attributes))
+
         seen = []
-        stop_seen = async_track_state_change_event(
-            hass, [lr_sensor], lambda ev: seen.append(dict(ev.data['new_state'].attributes)))
+        stop_seen = async_track_state_change_event(hass, [lr_sensor], record_progress)
         resp = await call('lightroom_sync', entry_id=entry.entry_id)
         await hass.async_block_till_done()
         stop_seen()
@@ -418,6 +437,8 @@ async def main():
         check(final.get('phase') is None and final.get('done') is None and final.get('total') is None, f'progress after {final}')
         check(final.get('progress') == 100 and entry.runtime_data.data.get('library_pages', 0) > 0, f'progress after a sync {final}')
         (lib,) = resp['libraries']
+        check((await async_get_image(hass, frame)).content in photo_bytes(photo_dir / 'lr').values(),
+              'frame missing after the first Lightroom sync')
         expected = wanted(fake.assets, fake.members)
         count = sum(map(len, expected.values()))
         check(count == 23 and lib['status'] == 'ok' and lib['added'] == count and lib['skipped_count'] == 0, f'first sync {lib}')
@@ -498,9 +519,15 @@ async def main():
         old = entry.runtime_data
         r = await hass.config_entries.options.async_configure(r['flow_id'], {'next_step_id': 'save'})
         m = await synced(entry, old, lambda m: m.data.get('status') == 'awaiting_confirmation', 'no hold after Save')
+        await hass.async_block_till_done()
         check(m.data['hold'] == 'mass_remove' and issues()['awaiting_confirmation'].translation_placeholders['reason'] == 'mass_remove',
               f'hold issue {issues()}')
         ones = wanted(fake.assets, fake.members, ratings=(1,))
+        allowed = {photo_dir / folder / name for folder, names in ones.items() for name in names}
+        check(set(await hass.async_add_executor_job(m.slides)) == allowed,
+              'held files were included in the new selection')
+        check((await async_get_image(hass, frame)).content in [path.read_bytes() for path in allowed],
+              'filtered-out photo visible during removal hold')
         check(all(files(photo_dir).get(k, set()) >= v for k, v in expected.items()), 'a held run removed photos')
         resp = await call('lightroom_sync', entry_id=entry.entry_id, confirm=True)
         check(resp['libraries'][0]['status'] == 'ok' and resp['libraries'][0]['removed'] == count, f'confirm {resp}')
@@ -559,9 +586,8 @@ async def main():
         # --- Reading the library reports its pages against the last read's count.
         lr.PROGRESS_EVERY_S = 0
         pages_before = entry.runtime_data.data['library_pages']
-        seen = []
-        stop_seen = async_track_state_change_event(
-            hass, [lr_sensor], lambda ev: seen.append(dict(ev.data['new_state'].attributes)))
+        seen.clear()
+        stop_seen = async_track_state_change_event(hass, [lr_sensor], record_progress)
         await call('lightroom_sync', entry_id=entry.entry_id)
         await hass.async_block_till_done()
         stop_seen()
@@ -658,6 +684,8 @@ async def main():
         hass.config_entries.async_update_entry(entry, data={**entry.data, 'token': {**token, 'refresh_token': refresh_jwt(2)}})
         await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
+        check((await async_get_image(hass, frame)).content in photo_bytes(photo_dir / 'lr').values(),
+              'offline Lightroom image unavailable on reload after an auth failure')
         check('signin_expiring' in issues(), f'signin issue {issues()}')
         check(entry.runtime_data.data.get('status') == 'error' and entry.runtime_data.data.get('last_success')
               and hass.states.get(lr_sensor).attributes.get('progress') is None,
@@ -681,6 +709,9 @@ async def main():
               and files(photo_dir, 'lr2') == {k.replace('lr/', 'lr2/').replace('-2', ''): v for k, v in expected.items()},
               f'two libraries {libs} {files(photo_dir, "lr2")}')
         check(json.loads((photo_dir / 'lr2' / DIR[LAKE] / '.sync.json').read_text())['owner'] == owner('acct-two'), 'second owner')
+        frame2 = await enable_frame(entry2)
+        check(frame2 != frame and (await async_get_image(hass, frame2)).content in photo_bytes(photo_dir / 'lr2').values(),
+              'second Lightroom account has no separate frame')
         check(files(photo_dir) == expected, 'the second account touched the first one\'s folders')
         prevs = (await call('lightroom_preview'))['libraries']
         check(len(prevs) == 2 and all(p['kept'] == count for p in prevs), f'two previews {prevs}')
@@ -744,6 +775,12 @@ async def main():
         check(await hass.config_entries.async_unload(entry.entry_id), 'final unload')
         check(not hass.services.has_service(DOMAIN, 'lightroom_sync') and hass.services.has_service(DOMAIN, 'album_sync'),
               'unloading Lightroom changed the album actions')
+        check(await hass.config_entries.async_unload(albums_entry.entry_id), 'unload Synology')
+        check(await hass.config_entries.async_setup(entry.entry_id), 'Lightroom setup without Synology')
+        frame_only = await enable_frame(entry)
+        check((await async_get_image(hass, frame_only)).content in photo_bytes(photo_dir / 'lr').values(),
+              'Lightroom playback depends on a Synology entry')
+        check(await hass.config_entries.async_unload(entry.entry_id), 'unload standalone Lightroom')
         check(not REPORTS, f'HA usage reports: {REPORTS}')
         check(fake.non_get == 0, f'the fake Lightroom got {fake.non_get} non-GET requests')
         print(json.dumps({'config_flow': 'ok', 'sync': 'ok', 'filter': 'ok', 'hold': 'ok', 'edit': 'ok', 'skip': 'ok',

@@ -69,12 +69,13 @@
           "add_album": "Album hinzufügen",
           "remove_album": "Album entfernen",
           "sync_now": "Jetzt synchronisieren",
-          "settings": "Einstellungen"
+          "settings": "Einstellungen",
+          "portal": "Portal verbinden"
         }
       },
       "add_album": {
         "title": "Album hinzufügen",
-        "description": "Fügen Sie einen Freigabelink von Synology Photos ein, mit seinem Passwort, falls er eines hat. Die erste Synchronisierung startet sofort und kann bei grossen Alben eine Weile dauern.",
+        "description": "Fügen Sie einen Freigabelink von Synology Photos ein, mit seinem Passwort, falls er eines hat. Die erste Synchronisierung startet sofort und kann bei grossen Alben eine Weile dauern. Aktivieren Sie die Anzeige manueller Alben in den Einstellungen, um diese Fotos im Bilderrahmen zu sehen.",
         "data": {
           "url": "Freigabelink",
           "password": "Passwort des Links (falls vorhanden)",
@@ -103,11 +104,24 @@
         "title": "Album-Einstellungen",
         "description": "Zeilen der Host-Zuordnung lauten `von -> nach`, jeweils ein Ursprung wie {example_origin}, um den Freigabe-Host über eine andere Adresse zu erreichen (zum Beispiel im lokalen Netz). Weiterleitungen werden nicht befolgt: Ordnen Sie die Adresse zu, die direkt antwortet, zum Beispiel die https-Adresse, wenn http dorthin weiterleitet.",
         "data": {
+          "show_manual_albums": "Manuell hinzugefügte Alben im Bilderrahmen anzeigen",
+          "portal_library": "Albumnamen, Zeiträume und Fotoanzahl mit dem Portal teilen",
           "interval_min": "Synchronisierungsintervall",
           "max_edge": "Längste Kante",
           "quality": "JPEG-Qualität",
           "free_floor_gb": "Freier Speicher, der bleiben muss",
           "host_map": "Host-Zuordnung"
+        },
+        "data_description": {
+          "show_manual_albums": "Alle aktuellen und künftigen lokalen Alben erscheinen in der Bildentität von HA. Ein Portalkonto ist nicht erforderlich."
+        }
+      },
+      "portal": {
+        "title": "Portal verbinden",
+        "description": "Geben Sie die HTTPS-Adresse des Synology-Servers ohne Pfad und den Einmalcode aus dem DomoSenso-Portal ein.",
+        "data": {
+          "origin": "Synology-Serveradresse",
+          "code": "Kopplungscode"
         }
       },
       "lightroom": {
@@ -205,7 +219,8 @@
       "invalid_range": "Dieses Datum liegt vor dem Anfangsdatum.",
       "ratings_empty": "Wählen Sie mindestens eine Bewertung.",
       "invalid_photo_dir": "Geben Sie den absoluten Pfad eines vorhandenen Ordners ein, zum Beispiel /config/www/ramka.",
-      "invalid_prefix": "Geben Sie einen Ordner innerhalb des Fotoordners ohne ..-Teile an oder lassen Sie das Feld leer."
+      "invalid_prefix": "Geben Sie einen Ordner innerhalb des Fotoordners ohne ..-Teile an oder lassen Sie das Feld leer.",
+      "pair_failed": "Überprüfen Sie die HTTPS-Adresse und den Kopplungscode. Erstellen Sie bei Bedarf einen neuen Code."
     },
     "abort": {
       "not_loaded": "DomoSenso Photos ist nicht geladen. Laden Sie die Integration neu und versuchen Sie es erneut.",

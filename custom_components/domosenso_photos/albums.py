@@ -24,11 +24,15 @@ from homeassistant.helpers.storage import Store
 from homeassistant.requirements import async_process_requirements
 from homeassistant.util import dt as dt_util
 
+from . import portal
 from .album_layout import sanitize_name
 from .album_plan import AlbumError
-from .album_share import ShareClient, api_base, parse_share_url, same_link
+from .album_share import ShareClient, parse_share_url, same_link
 from .album_sync import AlbumRecord, SyncOptions, remove_album, sync_album
 from .frame_api import FrameApi
+from .receiver import Receiver, KEY as PORTAL_KEY
+from .remote_import import (PreparedImport, is_private_root, pending_record, revision,
+                            stale_stages)
 from .transport import make_transport
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,7 +40,7 @@ DOMAIN = 'domosenso_photos'
 DATA = 'domosenso_photos_albums'
 SIGNAL = 'domosenso_photos_albums_updated'
 STORE_KEY = 'domosenso_photos.albums'
-PLATFORMS = ['sensor']
+PLATFORMS = ['sensor', 'image']
 SERVICES = ('album_add', 'album_remove', 'album_sync')
 DEFAULT_PHOTO_DIR = '/config/www/ramka'
 DEFAULTS = {'interval_min': 60, 'max_edge': 2560, 'quality': 85, 'free_floor': 1_000_000_000, 'host_map': []}
@@ -97,6 +101,8 @@ class AlbumsManager:
     def __init__(self, hass, entry):
         self.hass, self.entry = hass, entry
         self.photo_dir = Path(entry.data['photo_dir'])
+        self.config_dir = Path(hass.config.config_dir)
+        self.private_storage = False
         opts = {**DEFAULTS, **entry.options}
         self.options = SyncOptions(max_edge=int(opts['max_edge']), quality=int(opts['quality']),
                                    free_floor=int(opts['free_floor']))
@@ -106,6 +112,7 @@ class AlbumsManager:
         self.albums: dict[str, AlbumRecord] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.one_sync = asyncio.Semaphore(1)  # one album syncs at a time, across all albums
+        self.storage_lock = asyncio.Lock()
         self.heif_install: asyncio.Task | None = None
         # Own session without a cookie jar: the client sends sharing_sid itself, and a shared jar
         # would mix sessions of albums on the same host.
@@ -116,16 +123,57 @@ class AlbumsManager:
         self._task: asyncio.Task | None = None
         self._running: set[asyncio.Task] = set()
         self.frame_api = FrameApi(self)
+        self.receiver = Receiver(self)
+        self.show_manual_albums = bool(opts.get('show_manual_albums', False))
+        self.library_enabled = bool(opts.get('portal_library', False))
 
     async def async_load(self) -> None:
+        self.private_storage = await self._run_blocking(lambda: is_private_root(self.photo_dir, self.config_dir))
+        await self.receiver.load()
         data = await self.store.async_load() or {}
         self.albums = {rec['id']: rec for rec in data.get('albums', [])}
         for rec in self.albums.values():
             if rec.get('status') == 'syncing':  # HA stopped mid-sync; the startup sync settles it
                 rec.update(status='error', error='interrupted')
             self._issues(rec)
+        if self.library_enabled and self.private_storage:
+            changed = False
+            for rec in self.albums.values():
+                if rec.get('portal_origin') and 'period' not in rec:
+                    await self._hint(rec)
+                    changed = True
+            if changed:
+                await self._save()
+
+    async def _hint(self, rec):
+        try:
+            hint = await self._run_blocking(lambda: portal.cached_hint(
+                self.photo_dir, rec, dt_util.get_default_time_zone()))
+        except OSError:
+            return
+        rec.update(hint)
+        rec.setdefault('period', hint['suggested'])
+
+    async def edit_library(self, album_id, settings, commit_by):
+        lock = self._lock(album_id)
+        if lock.locked():
+            raise AlbumError('album_busy')
+        async with lock, self.storage_lock:
+            record = self.albums.get(album_id)
+            if not self.library_enabled or not record or not record.get('portal_origin'):
+                raise AlbumError('unknown_album')
+            if self.closing or not 0 < commit_by - int(time.time() * 1000) <= 20000:
+                raise AlbumError('album_busy')
+            updated = record.copy()
+            portal.assign(updated, settings)
+            await self.store.async_save({'albums': list({**self.albums, album_id: updated}.values())})
+            self.albums[album_id] = updated
+        async_dispatcher_send(self.hass, SIGNAL)
 
     def start(self) -> None:
+        if self.private_storage:
+            self._running.add(self.entry.async_create_background_task(
+                self.hass, self.receiver.run(), 'domosenso_photos portal'))
         self._unsubs = [
             async_call_later(self.hass, STARTUP_DELAY_S, self._tick),
             async_track_time_interval(self.hass, self._tick, timedelta(minutes=self.interval),
@@ -155,6 +203,7 @@ class AlbumsManager:
         lock = self.locks.get(rec['id'])
         return {'id': rec['id'], 'name': rec.get('name'), 'path': rec.get('path'), 'photos': rec.get('photos', 0),
                 'last_sync': rec.get('last_sync'),
+                **({'library': portal.summary(rec)} if rec.get('period') else {}),
                 'status': 'syncing' if lock and lock.locked() else rec.get('status'),
                 'error': rec.get('error'), 'mode': rec.get('mode'), 'heic': rec.get('heic'),
                 'skipped_count': len(rec.get('skipped') or [])}
@@ -190,6 +239,101 @@ class AlbumsManager:
         self._running.add(task)
         task.add_done_callback(self._running.discard)
         return rec
+
+    def _start_remote_task(self, operation):
+        task = self.hass.async_create_task(operation, 'domosenso_photos remote album')
+        self._running.add(task)
+        task.add_done_callback(self._running.discard)
+        return task
+
+    def start_remote_import(self, job_id, album_id, action, url, password):
+        return self._start_remote_task(self._prepare_remote_import(job_id, album_id, action, url, password))
+
+    def start_remote_commit(self, prepared, commit_by):
+        return self._start_remote_task(self._commit_remote_import(prepared, commit_by))
+
+    async def _prepare_remote_import(self, job_id, album_id, action, url, password):
+        candidate = pending_record(album_id, job_id, url, password)
+        lock = self._lock(album_id)
+        if lock.locked():
+            return {'status': 'failed', 'code': 'album_busy'}
+        async with lock, self.one_sync:
+            previous = self.albums.get(album_id)
+            if (action == 'replace') != (previous is not None):
+                return {'status': 'failed', 'code': 'unknown_album' if action == 'replace' else 'already_added'}
+            try:
+                link = parse_share_url(url)
+                if any(rid != album_id and same_link(rec['url'], link) for rid, rec in self.albums.items()):
+                    return {'status': 'failed', 'code': 'already_added'}
+                if self.receiver.identity:
+                    candidate['portal_origin'] = self.receiver.identity['origin']
+                client = ShareClient(self._transport, await self.receiver.base(candidate), link.passphrase, password)
+                result = await sync_album(
+                    candidate, client, self.photo_dir, self.options, dt_util.get_default_time_zone(),
+                    int(time.time()), self._run_blocking,
+                )
+                candidate = result.record
+                if candidate['status'] == 'ok' and candidate['photos'] and not candidate.get('skipped'):
+                    if self.library_enabled and candidate.get('portal_origin'):
+                        if previous:
+                            for key in ('period', 'title', 'auto'):
+                                if key in previous:
+                                    candidate[key] = previous[key]
+                        await self._hint(candidate)
+                    return PreparedImport(candidate, revision(previous))
+                _LOGGER.warning('Remote import incomplete status=%s error=%s saved=%d skipped=%d',
+                                candidate['status'], candidate.get('error'), candidate['photos'],
+                                len(candidate.get('skipped', [])))
+                await remove_album(candidate, self.photo_dir, self._run_blocking)
+                code = {
+                    'auth_failed': 'wrong_password', 'unreachable': 'unreachable',
+                    'ok': 'no_photos' if not candidate['photos'] else 'album_failed',
+                }.get(candidate['status'], 'album_failed')
+                return {'status': 'failed', 'code': code}
+            except Exception as err:
+                _LOGGER.warning('Remote album preparation failed (%s)', type(err).__name__)
+                return {'status': 'failed', 'code': 'album_failed'}
+
+    async def _commit_remote_import(self, prepared: PreparedImport, commit_by: int):
+        candidate = prepared.candidate
+        album_id = candidate['id']
+        failed = None
+        lock = self._lock(album_id)
+        if lock.locked():
+            return prepared
+        async with lock, self.storage_lock:
+            if self.closing:
+                raise asyncio.CancelledError
+            remaining_ms = commit_by - int(time.time() * 1000)
+            if not 0 < remaining_ms <= 20000:
+                return prepared
+            previous = self.albums.get(album_id)
+            link = parse_share_url(candidate['url'])
+            if revision(previous) != prepared.previous_revision:
+                failed = 'album_changed'
+            elif any(rid != album_id and same_link(rec['url'], link) for rid, rec in self.albums.items()):
+                failed = 'already_added'
+            else:
+                updated = {**self.albums, album_id: candidate}
+                try:
+                    await self.store.async_save({'albums': list(updated.values())})
+                except Exception as err:
+                    _LOGGER.warning('Remote album commit failed (%s)', type(err).__name__)
+                    failed = 'album_failed'
+                else:
+                    self.albums[album_id] = candidate
+
+        if failed:
+            await remove_album(candidate, self.photo_dir, self._run_blocking)
+            return {'status': 'failed', 'code': failed}
+        # The sensor reports syncing while the album lock is held.
+        async_dispatcher_send(self.hass, SIGNAL)
+        if previous and previous.get('path') != candidate['path']:
+            try:
+                await remove_album(previous, self.photo_dir, self._run_blocking)
+            except OSError as err:
+                _LOGGER.warning('Remote album cache cleanup failed (%s)', type(err).__name__)
+        return {'status': 'ready'}
 
     async def remove(self, album_id: str) -> AlbumRecord | None:
         """None when removed; the record shown as syncing when its sync is running."""
@@ -256,11 +400,15 @@ class AlbumsManager:
             return None
         try:
             link = parse_share_url(rec['url'])
-            client = ShareClient(self._transport, api_base(link, self.host_map), link.passphrase,
+            client = ShareClient(self._transport, await self.receiver.base(rec), link.passphrase,
                                  rec.get('password'))
             result = await sync_album(rec, client, self.photo_dir, self.options, dt_util.get_default_time_zone(),
                                       int(time.time()), self._run_blocking, confirm)
             rec = result.record
+            if self.library_enabled and rec.get('portal_origin') and (result.changed or 'period' not in rec):
+                await self._hint(rec)
+        except AlbumError as err:
+            rec = {**rec, 'status': 'error', 'error': err.code}
         except Exception as err:  # noqa: BLE001 - one album must not stop the others
             _LOGGER.error('Album %s sync failed unexpectedly: %s', album_id, type(err).__name__)
             rec = {**rec, 'status': 'error', 'error': 'unexpected'}
@@ -276,9 +424,20 @@ class AlbumsManager:
                                                                  'domosenso_photos album sync')
 
     async def _sync_all(self) -> None:
+        if self.private_storage:
+            async with self.one_sync:
+                committed = {rec.get('path') for rec in self.albums.values()}
+                try:
+                    stale = await self._run_blocking(lambda: stale_stages(self.photo_dir, committed, int(time.time())))
+                    for record in stale:
+                        await remove_album(record, self.photo_dir, self._run_blocking)
+                except OSError as err:
+                    _LOGGER.warning('Could not sweep retired remote albums (%s)', type(err).__name__)
         for rid in list(self.albums):
             if self.closing:
                 return
+            if not self.albums.get(rid, {}).get('auto', True):
+                continue
             lock = self.locks.get(rid)
             if lock is None or not lock.locked():
                 await self._sync_one(rid)
@@ -286,7 +445,8 @@ class AlbumsManager:
     async def _save(self) -> None:
         if self.closing:  # a closed manager must not overwrite what its successor saves
             return
-        await self.store.async_save({'albums': list(self.albums.values())})
+        async with self.storage_lock:
+            await self.store.async_save({'albums': list(self.albums.values())})
         async_dispatcher_send(self.hass, SIGNAL)
 
     def _issues(self, rec: AlbumRecord) -> None:
@@ -398,3 +558,4 @@ async def async_unload_entry(hass, entry) -> bool:
 async def async_remove_entry(hass, entry) -> None:
     """The registry holds passwords and passphrases; it goes with the entry. Photo folders stay."""
     await Store(hass, 1, STORE_KEY).async_remove()
+    await Store(hass, 1, PORTAL_KEY).async_remove()

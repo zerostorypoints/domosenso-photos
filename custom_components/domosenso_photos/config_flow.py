@@ -5,13 +5,14 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import config_entry_oauth2_flow, selector
 from homeassistant.util import dt as dt_util
 
-from .albums import DATA as ALBUMS, DEFAULT_PHOTO_DIR, DEFAULTS, DOMAIN, FLOW_ACCEPTED, FLOW_ERRORS, AlbumError, format_host_map, parse_host_map
+from .albums import DATA as ALBUMS, DEFAULT_PHOTO_DIR, DEFAULTS, DOMAIN, FLOW_ACCEPTED, FLOW_ERRORS, AlbumError, _origin, format_host_map, parse_host_map
 from .application_credentials import SCOPES
 from .lightroom import DEFAULT_OPTIONS as LIGHTROOM_OPTIONS, KIND as LIGHTROOM, cached_library
 from .lightroom_api import account_id
@@ -140,7 +141,27 @@ class AlbumsOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_init(self,user_input=None):
         if not self._manager():return self.async_abort(reason='not_loaded')
-        return self.async_show_menu(step_id='init',menu_options=['add_album','remove_album','sync_now','settings'])
+        menu = ['add_album','remove_album','sync_now','settings']
+        if self._manager().private_storage and not self._manager().receiver.identity:
+            menu.append('portal')
+        return self.async_show_menu(step_id='init', menu_options=menu)
+
+    async def async_step_portal(self, user_input=None):
+        errors = {}
+        if user_input:
+            try:
+                origin = _origin(user_input['origin'].strip().rstrip('/'))
+                if not origin.startswith('https://'):
+                    raise ValueError
+                await self._manager().receiver.pair(user_input['code'].strip(), origin)
+            except (ValueError, aiohttp.ClientError, TimeoutError):
+                errors['base'] = 'pair_failed'
+            else:
+                return self._done()
+        return self.async_show_form(step_id='portal', data_schema=vol.Schema({
+            vol.Required('origin'): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.URL)),
+            vol.Required('code'): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+        }), errors=errors)
 
     async def async_step_add_album(self,user_input=None):
         errors={}
@@ -190,8 +211,12 @@ class AlbumsOptionsFlow(config_entries.OptionsFlow):
             except ValueError:errors['host_map']='invalid_host_map'
             else:
                 return self.async_create_entry(data={'interval_min':int(user_input['interval_min']),'max_edge':int(user_input['max_edge']),
-                    'quality':int(user_input['quality']),'free_floor':int(round(float(user_input['free_floor_gb'])*1e9)),'host_map':host_map})
+                    'quality':int(user_input['quality']),'free_floor':int(round(float(user_input['free_floor_gb'])*1e9)),'host_map':host_map,
+                    'show_manual_albums': bool(user_input.get('show_manual_albums', False)),
+                    'portal_library':bool(user_input.get('portal_library',False))})
         schema=vol.Schema({
+            vol.Optional('show_manual_albums', default=opts.get('show_manual_albums', False)): bool,
+            vol.Optional('portal_library',default=opts.get('portal_library',False)):bool,
             vol.Required('interval_min',default=opts['interval_min']):_number(15,1440,1,'min'),
             vol.Required('max_edge',default=opts['max_edge']):_number(1024,8192,1,'px'),
             vol.Required('quality',default=opts['quality']):_number(60,95),

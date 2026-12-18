@@ -69,12 +69,13 @@
           "add_album": "Add album",
           "remove_album": "Remove album",
           "sync_now": "Sync now",
-          "settings": "Settings"
+          "settings": "Settings",
+          "portal": "Connect portal"
         }
       },
       "add_album": {
         "title": "Add album",
-        "description": "Paste a Synology Photos share link, with its password if it has one. The first sync runs now and can take a while for a large album.",
+        "description": "Paste a Synology Photos share link, with its password if it has one. The first sync runs now and can take a while for a large album. To show these photos in the frame, enable manual albums in Settings.",
         "data": {
           "url": "Share link",
           "password": "Link password (if any)",
@@ -103,11 +104,24 @@
         "title": "Album settings",
         "description": "Host map lines read `from -> to`, each an origin such as {example_origin}, to reach the share host by another address (for example on the local network). Redirects are not followed: map to the address that answers directly, for example the https address if http redirects there.",
         "data": {
+          "show_manual_albums": "Show manually added albums in the frame",
+          "portal_library": "Share album titles, periods and photo counts with the paired portal",
           "interval_min": "Sync interval",
           "max_edge": "Longest edge",
           "quality": "JPEG quality",
           "free_floor_gb": "Keep free on disk",
           "host_map": "Host map"
+        },
+        "data_description": {
+          "show_manual_albums": "Includes all current and future local albums in the HA image entity. No portal account is required."
+        }
+      },
+      "portal": {
+        "title": "Connect portal",
+        "description": "Enter the HTTPS origin of the Synology server without a path and the one-time code from the DomoSenso portal.",
+        "data": {
+          "origin": "Synology server origin",
+          "code": "Pairing code"
         }
       },
       "lightroom": {
@@ -205,7 +219,8 @@
       "invalid_range": "This date is before the start date.",
       "ratings_empty": "Choose at least one rating.",
       "invalid_photo_dir": "Enter the absolute path of an existing folder, for example /config/www/ramka.",
-      "invalid_prefix": "Enter a folder inside the photo folder, without .. parts, or leave it empty."
+      "invalid_prefix": "Enter a folder inside the photo folder, without .. parts, or leave it empty.",
+      "pair_failed": "Check the HTTPS origin and the pairing code. Generate a new code if it expired."
     },
     "abort": {
       "not_loaded": "DomoSenso Photos is not loaded. Reload the integration and try again.",
