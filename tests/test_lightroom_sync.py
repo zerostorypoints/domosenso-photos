@@ -687,3 +687,18 @@ def test_a_file_where_a_set_folder_goes_gives_a_suffix(tmp_path):
     (tmp_path / '2023').write_text('a file, not a folder')
     run(tmp_path, [placed(1, key='k1', folder='2023/Day')])
     assert _keys(tmp_path) == {'k1': '2023-2/Day'} and (tmp_path / '2023').read_text() == 'a file, not a folder'
+
+
+def test_frame_uses_only_filtered_owned_jpegs(tmp_path):
+    # A held deletion leaves a filtered-out file on disk. Other accounts may reuse asset IDs.
+    first, second, third = placed(1), placed(2), placed(3)
+    run(tmp_path, [first, second, third])
+    folder = tmp_path / 'Trip'
+    (folder / 'untracked.jpg').write_bytes(JPEG)
+    link = folder / lrs.file_name(third)
+    link.unlink()
+    link.symlink_to(folder / 'untracked.jpg')
+    chosen = [first, third]
+    assert lrs.frame_slides(tmp_path, '', OWNER, chosen) == [folder / lrs.file_name(first)]
+    assert lrs.frame_slides(tmp_path, '', lrs.owner_for('other'), chosen) == []
+    assert lrs.frame_slides(tmp_path, '', OWNER, []) == []

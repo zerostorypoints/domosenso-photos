@@ -1,4 +1,4 @@
-"""Atomic file writes for album sync (no Home Assistant import)."""
+"""Local album files for sync and playback (no Home Assistant import)."""
 from __future__ import annotations
 
 import json
@@ -15,6 +15,33 @@ def read_marker(folder: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def frame_slides(root: Path, albums: list[dict], private_storage: bool, show_manual: bool) -> list[Path]:
+    """Private imports keep their existing visibility. Other albums require local opt-in."""
+    selected = []
+    for record in albums:
+        include = private_storage if record.get('remote_job_id') else show_manual
+        if include and record.get('path'):
+            selected.append((record['id'], record['path']))
+    return slides(root, selected)
+
+
+def slides(root: Path, albums: list[tuple[str, str]]) -> list[Path]:
+    result = []
+    for album_id, relative in albums:
+        folder = root / relative
+        if not folder.resolve().is_relative_to(root.resolve()):
+            continue
+        marker = read_marker(folder) or {}
+        if marker.get('album_id') != album_id or not isinstance(marker.get('items'), dict):
+            continue
+        for name in marker['items'].values():
+            if isinstance(name, str) and Path(name).name == name and name.lower().endswith('.jpg'):
+                photo = folder / name
+                if not photo.is_symlink() and photo.is_file():
+                    result.append(photo)
+    return result
 
 
 def write_marker(folder: Path, marker: dict) -> None:

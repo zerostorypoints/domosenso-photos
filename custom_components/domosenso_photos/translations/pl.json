@@ -69,12 +69,13 @@
           "add_album": "Dodaj album",
           "remove_album": "Usuń album",
           "sync_now": "Synchronizuj teraz",
-          "settings": "Ustawienia"
+          "settings": "Ustawienia",
+          "portal": "Połącz z portalem"
         }
       },
       "add_album": {
         "title": "Dodaj album",
-        "description": "Wklej link udostępniania z Synology Photos, razem z hasłem, jeśli je ma. Pierwsza synchronizacja rusza od razu i przy dużym albumie może potrwać.",
+        "description": "Wklej link udostępniania z Synology Photos, razem z hasłem, jeśli je ma. Pierwsza synchronizacja rusza od razu i przy dużym albumie może potrwać. Aby wyświetlić zdjęcia w ramce, włącz pokazywanie ręcznie dodanych albumów w ustawieniach.",
         "data": {
           "url": "Link udostępniania",
           "password": "Hasło linku (jeśli jest)",
@@ -103,11 +104,24 @@
         "title": "Ustawienia albumów",
         "description": "Wiersze mapy hostów mają postać `z -> do`, każda strona to sam adres źródłowy, np. {example_origin}, aby łączyć się z hostem udostępniania pod innym adresem (na przykład w sieci lokalnej). Przekierowania nie są obsługiwane: wskaż adres, który odpowiada bezpośrednio, na przykład adres https, jeśli http tam przekierowuje.",
         "data": {
+          "show_manual_albums": "Pokazuj w ramce albumy dodane ręcznie",
+          "portal_library": "Udostępniaj portalowi nazwy albumów, okresy i liczbę zdjęć",
           "interval_min": "Odstęp synchronizacji",
           "max_edge": "Najdłuższa krawędź",
           "quality": "Jakość JPEG",
           "free_floor_gb": "Minimalne wolne miejsce na dysku",
           "host_map": "Mapa hostów"
+        },
+        "data_description": {
+          "show_manual_albums": "Obejmuje wszystkie obecne i przyszłe albumy dodane lokalnie. Zdjęcia będą widoczne w encji obrazu HA. Konto w portalu nie jest wymagane."
+        }
+      },
+      "portal": {
+        "title": "Połącz z portalem",
+        "description": "Podaj adres HTTPS serwera Synology bez ścieżki oraz jednorazowy kod z portalu DomoSenso.",
+        "data": {
+          "origin": "Adres serwera Synology",
+          "code": "Kod parowania"
         }
       },
       "lightroom": {
@@ -205,7 +219,8 @@
       "invalid_range": "Ta data jest wcześniejsza niż data początkowa.",
       "ratings_empty": "Wybierz co najmniej jedną ocenę.",
       "invalid_photo_dir": "Podaj bezwzględną ścieżkę istniejącego folderu, na przykład /config/www/ramka.",
-      "invalid_prefix": "Podaj folder wewnątrz folderu zdjęć, bez części .., albo zostaw pole puste."
+      "invalid_prefix": "Podaj folder wewnątrz folderu zdjęć, bez części .., albo zostaw pole puste.",
+      "pair_failed": "Sprawdź adres HTTPS i kod z portalu. Jeśli kod wygasł, wygeneruj nowy."
     },
     "abort": {
       "not_loaded": "DomoSenso Photos nie jest załadowana. Przeładuj integrację i spróbuj ponownie.",

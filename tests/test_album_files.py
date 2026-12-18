@@ -60,3 +60,38 @@ def test_failed_replace_leaves_no_temp_files(tmp_path, monkeypatch):
         else:
             raise AssertionError('expected OSError')
     assert list(tmp_path.iterdir()) == []
+
+
+def test_private_rotation_excludes_staging_and_unknown_files(tmp_path):
+    root = tmp_path / '.remote-albums' / 'album-id'
+    root.mkdir(parents=True)
+    (root / 'one.jpg').write_bytes(b'photo')
+    album_files.write_marker(root, {'album_id': 'album-id', 'items': {'1': 'one.jpg', '2': '../other.jpg'}})
+    (root / 'untracked.jpg').write_bytes(b'not managed')
+    (root.parent / 'other.jpg').write_bytes(b'secret')
+    assert album_files.slides(tmp_path, []) == []
+    assert album_files.slides(tmp_path, [('album-id', '.remote-albums/album-id')]) == [root / 'one.jpg']
+    assert album_files.slides(tmp_path, [('wrong', '.remote-albums/album-id')]) == []
+
+
+def test_frame_sources_are_independent_and_skip_pending_albums(tmp_path):
+    manual = {'id': 'a', 'path': '2026/01/Walk'}
+    remote = {'id': 'b', 'path': '.remote-albums/first', 'remote_job_id': 'first'}
+    pending = {'id': 'c', 'path': None}
+    albums = [manual, remote, pending]
+    for album in (manual, remote):
+        folder = tmp_path / album['path']
+        folder.mkdir(parents=True)
+        album_files.write_marker(folder, {'album_id': album['id'], 'items': {'1': 'photo.jpg'}})
+        (folder / 'photo.jpg').write_bytes(b'photo')
+        (folder / 'local-only.jpg').write_bytes(b'not in sync')
+
+    def shown(private, manual):
+        return album_files.frame_slides(tmp_path, albums, private, manual)
+
+    walk = tmp_path / '2026/01/Walk/photo.jpg'
+    first = tmp_path / '.remote-albums/first/photo.jpg'
+    assert shown(False, False) == []
+    assert shown(False, True) == [walk]
+    assert shown(True, False) == [first]
+    assert shown(True, True) == [walk, first]

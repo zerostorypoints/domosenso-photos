@@ -10,11 +10,11 @@ screen-sized JPEG files and updated on a timer; the share link is the only acces
 account or token is stored. A Lightroom library is read through your own Adobe sign-in: the photos
 that pass a filter you set are copied into a folder tree that mirrors Lightroom's albums and sets.
 
-The integration fills a folder. Showing the photos (which one is drawn next, rotation, captions)
-is the job of a slideshow that reads that folder, for example the Ramka component of
-[DomoSenso](https://github.com/zerostorypoints/domosenso).
+Use the [photo clock](#use-the-photo-clock-without-a-portal-account) with Synology
+or a [Lightroom frame](#lightroom-frame). Both work locally without a DomoSenso
+account. The optional hosted portal is a limited-access pilot.
 
-**Version 0.1.2. Requires Home Assistant 2026.9.2 or newer.**
+**Version 0.3.0. Requires Home Assistant 2026.9.2 or newer.**
 
 ---
 
@@ -93,6 +93,59 @@ by hand stay, and so does the folder. The shared album is not changed. While the
 syncing, the form answers that the album is busy; try again afterwards.
 
 **Sync now** syncs one album or all of them in the background; the sensor shows the result.
+
+### Use the photo clock without a portal account
+
+1. In **Settings → Devices & services → DomoSenso Photos → Configure → Add album**,
+   enter a Synology Photos share link and its password if required. Use an HTTPS
+   address that answers directly from HA or configure the host map. The automatic
+   QuickConnect relay lookup described below applies only to portal imports.
+2. Under **Configure → Settings**, turn on **Show manually added albums in the
+   frame**. This adds existing and future local Synology albums to
+   `image.domosenso_photos_frame`, including albums added by HA actions or the
+   local Frame API. It works with your current photo folder. For a new private
+   setup, create `<config>/.storage/domosenso-photos-media` and choose its
+   absolute path during setup. The image proxy does not change the public access
+   rules for files already under `www`.
+3. Follow [Install the clock card](#install-the-clock-card) with the Synology entity.
+
+### Lightroom frame
+
+Each Adobe account has its own **DomoSenso Photos Lightroom Frame** image entity,
+disabled by default. Open **Settings → Devices & services → Entities**, include
+disabled entities and select the image belonging to your Lightroom entry.
+Enable it, wait for the integration to reload and copy its entity ID. HA may add
+a numeric suffix when there are several accounts. You can rename each entity.
+
+The frame reads the local copies that match this entry's filter and saved
+catalog. A photo excluded by the filter disappears from the frame even when
+HA is waiting for confirmation to delete it. An empty selection leaves the clock
+visible. The frame works from cache when Adobe is unavailable. It never sends
+the Lightroom library to the portal. No Synology entry is required.
+
+### Install the clock card
+
+For the standard HA picture entity card, select the image directly. For the
+clock, copy the bundled `custom_components/domosenso_photos/frontend/photo-clock.mjs`
+to `<config>/www/photo-clock.js`. Register `/local/photo-clock.js` as a JavaScript
+module resource and add the following card to a panel view. Replace the entity
+with the actual image ID for your selected source. Copy the module again if
+the card changes on upgrade.
+
+```yaml
+type: custom:domosenso-photo-clock
+entity: image.domosenso_photos_frame
+locale: pl
+```
+
+The clock shows a new photo every 20 seconds. Synced JPEGs continue to work
+when the share is offline. Only files tracked by a matching album sync marker
+enter the slideshow. Without photos the card still shows the clock. Keep the
+image proxy URL private, as it contains an access token.
+
+The setting starts off to protect existing albums. Turning it off keeps the
+local files and sync schedule. Portal imports keep their previous visibility.
+Manual albums stay out of the portal library even when sharing is enabled.
 
 ## What a synced album is
 
@@ -531,10 +584,35 @@ than reusing it.
   removed for that reason, but the photos themselves are readable by anyone who can reach Home
   Assistant and knows the path.
 - Only administrators can call the actions.
-- The Synology source talks only to the share host (or its host-map address); the Lightroom source
-  only to Adobe's sign-in and Lightroom hosts.
+- Manual Synology imports use the share host or its host-map address.
+  Lightroom uses Adobe sign-in and Lightroom hosts. Only paired installations
+  poll `app.domosenso.com` for jobs. Portal QuickConnect imports also contact
+  Synology for HTTPS relay discovery. The poll includes IDs of portal imports.
+  Sharing further album details is optional.
 - The Adobe client secret and the sign-in are stored by Home Assistant (Application Credentials
   and the entry), never in the photo folder.
+
+## Private imports from the local Frame API
+
+For direct Frame API imports, create `<HA config>/.storage/domosenso-photos-media` and
+select it as the Photos directory during setup. In Settings add each approved
+Synology origin to the host map, mapping it to itself when no routing override
+is required. This allowlist applies to direct imports without a portal pairing.
+For paired imports, use the [HTTPS origin configured during pairing](#home-assistant-as-the-portal-receiver-pilot).
+
+The Frame facade keeps the prior album available while a candidate syncs into
+its own local directory. A separate authorized commit switches the local
+record to that directory and keeps its album ID. A wrong password or failed
+download leaves the prior record and image files available. Expired candidates
+that were never committed are removed by scheduled maintenance.
+
+For an existing public album directory, rehearse the transition in a fresh HA
+installation or from a private copy of the HA backup. Start with an empty
+private directory and recreate the approved share links locally or through the
+portal. The original installation remains a fallback until its replacement has
+been verified. Preserve the original config and copies in private storage when
+retiring the old `www` exposure. Recreating an album in a fresh instance gives
+it a new local identifier.
 
 ## Development
 
@@ -616,3 +694,69 @@ Not affiliated with or endorsed by Adobe Inc. Adobe and Lightroom are trademarks
 ## License
 
 [Apache-2.0](LICENSE)
+
+
+To check the private import separately, run the same isolated container with
+`tests/` mounted at `/photo-tests` and execute
+`/photo-tests/remote_albums_ha_smoke.py`. It exercises add, bad password,
+authorization before commit, safe replacement and retry after a reload.
+
+For local playback run `/photo-tests/manual_frame_ha_smoke.py` in a fresh
+container with the same mounts. Repeat with `-e PHOTOS_PRIVATE=1` to exercise
+private storage. Both cases use fake password-protected shares, stop the
+source, reload HA's integration and wait for a real photo change.
+
+## Home Assistant as the portal receiver (pilot)
+
+The hosted service requires an invited account. Use a separate, fresh Home
+Assistant installation for this pilot. The existing
+Synology folder and native Frame workflows keep their own configuration.
+This receiver uses the cryptography library already in Home Assistant Core.
+It was exercised on Core 2026.12.2. It needs no incoming network port.
+
+1. Create the directory `<config>/.storage/domosenso-photos-media` in the HA
+   configuration volume. Choose **Synology Photos albums** and enter the absolute path to
+   this directory. The integration accepts portal pairing only for that path.
+2. In the integration options choose **Connect portal**. Enter the trusted HTTPS
+   origin alone, for example `https://example-id.quickconnect.to`, and a fresh
+   code generated after signing in to the Frame portal. Only one receiver may
+   use that pairing. Never run a restored copy and the original concurrently.
+3. Submit a Synology Photos share link and its password in the portal. The
+   browser encrypts both to this installation. The HA receiver polls every 30
+   seconds and backs off on connection errors. An HTTP QuickConnect link is
+   upgraded to the approved HTTPS origin before use. The relay is resolved
+   through Synology at sync time. Direct HTTPS shares must answer without redirects.
+   Test access again after changes to Synology or the network.
+4. New and replacement albums are prepared separately. HA checks current
+   authorization with the portal before committing. The Photos sensor shows
+   local sync status, and the portal reports whether the initial import finished.
+   Later changes use the regular album sync interval. Disconnect the receiver
+   in the portal to stop new jobs. Removing an existing Synology subscription
+   is a separate local action.
+5. Follow [Install the clock card](#install-the-clock-card). Keep manual albums disabled for a portal-only display.
+
+The album registry stores the share password for future syncs.
+HA backups include the library, pairing key, bearer token and credentials.
+Protect them like the running installation. Never share a real backup in a bug report.
+
+Run `python -m pytest -q tests`, `node --test tests/photo-clock.test.mjs` and the
+isolated HA smoke tests above before deployment. Verify the image on the
+actual panel after restarting without internet.
+
+### Grouping portal albums
+
+For preview and grouping, open the Synology integration options, choose
+Settings and enable sharing album titles, periods and counts.
+This opt-in is off by default. Existing portal albums use local synced timestamps
+to initialize their group. Local-only subscriptions are excluded. Each poll
+shares a compact summary with the paired portal. It contains the display name,
+ID, period, counts, suggested month and automatic-sync preference. Turning off
+sharing clears the portal library on the next poll. Preview summaries are kept
+with job history for up to 30 days. Disconnecting deletes that history.
+
+Preview lists Synology photo and Live Photo dates without copying images. The
+most frequent year and month in the HA time zone wins. A tie or missing dates
+suggests a multi-year group. Confirm the name and period in the portal to start
+the download. Editing a group or title keeps the local folder and source intact.
+The selected group persists when more photos arrive and after a link replacement.
+Pausing skips scheduled and startup sync. Manual HA sync still works.

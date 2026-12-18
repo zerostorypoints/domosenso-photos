@@ -28,13 +28,13 @@ from .lightroom_api import AuthRefused, LightroomClient, LightroomError, Unreach
 from .lightroom_catalog import Album, photo_from_dict
 from .lightroom_exif import exif_adder
 from .lightroom_filter import Filter, Placed, filter_from_options, filter_to_options, place
-from .lightroom_sync import DiskFull, collisions, execute, owner_for, plan, preview, read_owned
+from .lightroom_sync import DiskFull, collisions, execute, frame_slides, owner_for, plan, preview, read_owned
 from .transport import make_transport
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = 'domosenso_photos'
 KIND = 'lightroom'
-PLATFORMS = ['sensor']
+PLATFORMS = ['sensor', 'image']
 SERVICES = ('lightroom_sync', 'lightroom_preview')
 # Entry ids whose options were just saved: the reloaded manager syncs at once, not after the start delay.
 SYNC_ON_START = 'domosenso_photos_lightroom_sync_on_start'
@@ -137,6 +137,15 @@ class LightroomManager:
             _LOGGER.warning('Lightroom sync still running after %s s', UNLOAD_WAIT_S)
         # detach, not close: the connector is Home Assistant's shared one (HA also detaches on unload).
         self.http.detach()
+
+    def slides(self) -> list[Path]:
+        """Read the saved catalog and local files in the executor, even when Adobe is offline."""
+        cached = cached_library(self.data.get('catalog'))
+        if cached is None:
+            return []
+        photos, albums = cached
+        placed = place(photos, self.filter, albums, self.prefix, dt_util.now().date())
+        return frame_slides(self.photo_dir, self.prefix, self.owner, placed)
 
     def public(self) -> dict:
         d, counts = self.data, self.data.get('counts') or {}

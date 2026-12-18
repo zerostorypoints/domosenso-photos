@@ -628,3 +628,15 @@ def test_undecodable_original_thumbnail_network_failure_stays_album_level(tmp_pa
         res = sync(record(), client, tmp_path / status)
         assert res.record['status'] == status
 
+
+
+def test_remote_failure_diagnostics_omit_credentials_and_filename(tmp_path, caplog):
+    rec = record(remote_job_id='dummy')
+    client = FakeClient([item(1)], originals={1: album_share.ShareError(117)})
+    result = sync(rec, client, tmp_path)
+    assert result.record['error'] == 'unexpected_response'
+    assert 'stage=original' in caplog.text and 'code=117' in caplog.text
+    assert URL not in caplog.text and PASSWORD not in caplog.text and item(1).filename not in caplog.text
+    caplog.clear()
+    sync(rec, _failing_client(KeyError(PASSWORD)), tmp_path)
+    assert 'stage=login' in caplog.text and PASSWORD not in caplog.text

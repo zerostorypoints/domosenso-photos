@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import tzinfo
 from pathlib import Path, PurePosixPath
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
 from PIL import Image, UnidentifiedImageError
@@ -52,6 +52,13 @@ class AlbumRecord(TypedDict):
     photos: int
     skipped: list[int]
     skipped_at: int | None
+    remote_job_id: NotRequired[str]
+    portal_origin: NotRequired[str]
+    period: NotRequired[str]
+    title: NotRequired[str]
+    suggested: NotRequired[str]
+    matches: NotRequired[int]
+    auto: NotRequired[bool]
 
 
 @dataclass(frozen=True)
@@ -88,6 +95,7 @@ class _Run:
     heic_thumbs: bool = False
     skipped: list[int] = field(default_factory=list)
     failed_now: bool = False
+    stage: str = 'login'
 
     async def io(self, fn, *args):
         return await self.run_blocking(lambda: fn(*args))
@@ -116,7 +124,10 @@ async def sync_album(record: AlbumRecord, client: ShareClient, photo_dir: Path, 
             _fail(run, 'disk_full')
         else:
             _fail(run, 'error', 'write_failed')
-    except _BAD_RESPONSE:
+    except _BAD_RESPONSE as err:
+        if record.get('remote_job_id'):
+            code = err.code if isinstance(err, ShareError) and type(err.code) is int else None
+            _LOGGER.warning('Remote album response stage=%s type=%s code=%s', run.stage, type(err).__name__, code)
         _fail(run, 'error', 'unexpected_response')
     changed = bool(run.added or run.removed or run.renamed or run.created)
     return SyncResult(run.rec, run.added, run.removed, changed)
@@ -135,6 +146,7 @@ async def _sync(run: _Run, client: ShareClient, tz: tzinfo, confirm: bool) -> No
     # Deletions are confirmed only for a hold that exists before this run.
     confirm = confirm and rec.get('status') == 'awaiting_confirmation'
     await client.login()
+    run.stage = 'album'
     remote = await client.album()
     local = await run.io(_local_items, run.photo_dir, rec)
     if (album_plan.VERSION_TRACKS_CONTENT and not confirm and rec.get('status') == 'ok' and rec.get('path')
@@ -144,6 +156,7 @@ async def _sync(run: _Run, client: ShareClient, tz: tzinfo, confirm: bool) -> No
             and now - (rec.get('last_full_list') or 0) < run.options.full_list_every):
         rec.update(status='ok', error=None, last_sync=now)
         return
+    run.stage = 'listing'
     listing = await client.items()
     plan = album_plan.plan_sync(local, listing, remote.item_count, confirm)
     rec['last_full_list'] = now
@@ -239,17 +252,21 @@ async def _download(run: _Run, client: ShareClient, items: list[RemoteItem]) -> 
             raise _DiskFull
         if not thumbs:
             try:
+                run.stage = 'original'
                 raw = await client.original(item)
             except NoDownload:
                 thumbs = True
         if thumbs:
+            run.stage = 'thumbnail'
             raw = await client.thumbnail(item)
+        run.stage = 'conversion'
         data = await _convert(run, client, item, raw, thumbs)
         if data is None:
             run.skipped.append(item.id)
             run.failed_now = True
             continue
         name = local_filename(item)
+        run.stage = 'write'
         await run.io(write_photo, run.folder, name, data, item.time)
         run.marker['items'][str(item.id)] = name
         run.added += 1

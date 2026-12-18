@@ -275,6 +275,7 @@ async def main():
         done = await hass.config_entries.options.async_configure(form['flow_id'], {**values, 'host_map': host_map})
         check(done['type'] == 'create_entry', 'settings not saved')
         check(entry.options == {'interval_min': 60, 'max_edge': 2560, 'quality': 85, 'free_floor': 500_000_000,
+                                'portal_library': False, 'show_manual_albums': False,
                                 'host_map': [{'from': 'http://photos.invalid', 'to': f'http://127.0.0.1:{port}'}]}, f'options wrong: {entry.options}')
         await wait_for(lambda: hass.data.get(albums.DATA) not in (None, before), 'options change did not reload the entry')
         await hass.async_block_till_done()
@@ -370,7 +371,7 @@ async def main():
             check(GPS_IFD not in exif and not exif.get_ifd(GPS_IFD), 'HEIC GPS kept')
         check(tree(hand) == hand_before, 'hand folder changed')
         check(issues.async_get_issue(DOMAIN, f'album_{aid}_path_collision') is not None, 'path collision issue missing')
-        check(fake.agents == {'domosenso-photos/0.2.0'}, f'unexpected User-Agent {fake.agents}')
+        check(fake.agents == {'domosenso-photos/0.3.0'}, f'unexpected User-Agent {fake.agents}')
         await check_sensor()
         check(sensor_count() == 2, 'sensor not 2 after two adds')
 

@@ -139,6 +139,22 @@ def read_owned(photo_dir: Path, prefix: str, owner: str) -> Owned:
     return Owned(out, ambiguous)
 
 
+def frame_slides(photo_dir: Path, prefix: str, owner: str, placed: list[Placed]) -> list[Path]:
+    """A held removal may leave excluded photos on disk. Match both asset and album."""
+    if not placed:
+        return []
+    owned = read_owned(photo_dir, prefix, owner)
+    result = []
+    for item in placed:
+        folder = owned.get(item.key)
+        if folder is None or not (record := folder.items.get(item.photo.asset_id)):
+            continue
+        path = photo_dir / folder.path / record['name']
+        if path.suffix.lower() == '.jpg' and not path.is_symlink():
+            result.append(path)
+    return result
+
+
 def plan(placed: list[Placed], owned: Owned, listed_assets: int, confirm: str | None) -> LrPlan:
     """confirm is the hold the user confirmed: it releases that hold only, never another one."""
     if not isinstance(owned, Owned):
