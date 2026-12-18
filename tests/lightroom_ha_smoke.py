@@ -14,7 +14,7 @@ from aiohttp import web
 from PIL import Image
 
 from homeassistant import bootstrap, loader
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_entry_oauth2_flow, issue_registry as ir
 from homeassistant.helpers import frame as ha_frame
@@ -420,9 +420,13 @@ async def main():
         check(lr_sensor and not ent_reg.async_get_entity_id('sensor', DOMAIN, f'{entry.entry_id}_lightroom_progress'),
               'one Lightroom sensor, no separate progress sensor')
         check(hass.states.get(lr_sensor).attributes.get('progress') is None, f'progress before a sync {hass.states.get(lr_sensor)}')
+        # Stay on the HA loop so worker scheduling cannot reorder the observed sensor events.
+        @callback
+        def record_progress(event):
+            seen.append(dict(event.data['new_state'].attributes))
+
         seen = []
-        stop_seen = async_track_state_change_event(
-            hass, [lr_sensor], lambda ev: seen.append(dict(ev.data['new_state'].attributes)))
+        stop_seen = async_track_state_change_event(hass, [lr_sensor], record_progress)
         resp = await call('lightroom_sync', entry_id=entry.entry_id)
         await hass.async_block_till_done()
         stop_seen()
@@ -582,9 +586,8 @@ async def main():
         # --- Reading the library reports its pages against the last read's count.
         lr.PROGRESS_EVERY_S = 0
         pages_before = entry.runtime_data.data['library_pages']
-        seen = []
-        stop_seen = async_track_state_change_event(
-            hass, [lr_sensor], lambda ev: seen.append(dict(ev.data['new_state'].attributes)))
+        seen.clear()
+        stop_seen = async_track_state_change_event(hass, [lr_sensor], record_progress)
         await call('lightroom_sync', entry_id=entry.entry_id)
         await hass.async_block_till_done()
         stop_seen()
