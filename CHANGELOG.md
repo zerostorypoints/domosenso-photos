@@ -1,5 +1,12 @@
 # Changes
 
+## 0.3.1
+
+- Check original download access during Synology portal previews. Report the
+  source of the frame copies and distinguish download restrictions from decoding problems.
+- Upgrade existing permission-limited slides during manual or automatic sync
+  when sharing permissions change. Keep each old slide until its replacement is ready.
+
 ## 0.3.0
 
 - Each Lightroom entry has an optional image entity for the bundled photo clock.

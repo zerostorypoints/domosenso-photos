@@ -105,7 +105,7 @@
         "description": "Host map lines read `from -> to`, each an origin such as {example_origin}, to reach the share host by another address (for example on the local network). Redirects are not followed: map to the address that answers directly, for example the https address if http redirects there.",
         "data": {
           "show_manual_albums": "Show manually added albums in the frame",
-          "portal_library": "Share album titles, periods and photo counts with the paired portal",
+          "portal_library": "Share album names, periods, counts, source quality and preview sizes with the paired portal",
           "interval_min": "Sync interval",
           "max_edge": "Longest edge",
           "quality": "JPEG quality",

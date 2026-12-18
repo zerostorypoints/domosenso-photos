@@ -750,11 +750,24 @@ Settings and enable sharing album titles, periods and counts.
 This opt-in is off by default. Existing portal albums use local synced timestamps
 to initialize their group. Local-only subscriptions are excluded. Each poll
 shares a compact summary with the paired portal. It contains the display name,
-ID, period, counts, suggested month and automatic-sync preference. Turning off
+ID, period, counts, source quality, suggested month and automatic-sync preference. Turning off
 sharing clears the portal library on the next poll. Preview summaries are kept
 with job history for up to 30 days. Disconnecting deletes that history.
 
-Preview lists Synology photo and Live Photo dates without copying images. The
+During preview, HA lists photo and Live Photo dates and fetches the smallest
+original into memory to test access. Only the result and total source size in
+bytes accompany the usual preview metadata. No image bytes go to the portal.
+A sample cannot guarantee that every format will decode. Synology error 804
+lets you retry after enabling downloads or explicitly proceed with thumbnails.
+
+On the next automatic sync or **Sync now**, Photos retries restricted files
+even if the listing version did not change. This works for manual albums too.
+A 0.3.0 album marked as thumbnails may need one pass over all existing files.
+New syncs track individual fallbacks in the local marker. A successful download
+is converted to the configured display JPEG before replacing the old slide.
+Keep your full-resolution originals in Synology.
+
+The
 most frequent year and month in the HA time zone wins. A tie or missing dates
 suggests a multi-year group. Confirm the name and period in the portal to start
 the download. Editing a group or title keeps the local folder and source intact.

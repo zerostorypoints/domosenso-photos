@@ -52,6 +52,8 @@ class AlbumRecord(TypedDict):
     photos: int
     skipped: list[int]
     skipped_at: int | None
+    thumbnail_count: NotRequired[int]
+    decode_fallback: NotRequired[bool]
     remote_job_id: NotRequired[str]
     portal_origin: NotRequired[str]
     period: NotRequired[str]
@@ -90,7 +92,8 @@ class _Run:
     removed: int = 0
     renamed: bool = False
     created: bool = False
-    mode: str | None = None
+    previews: dict[str, str] = field(default_factory=dict)
+    upgraded: bool = False
     heic_converted: bool = False
     heic_thumbs: bool = False
     skipped: list[int] = field(default_factory=list)
@@ -129,7 +132,7 @@ async def sync_album(record: AlbumRecord, client: ShareClient, photo_dir: Path, 
             code = err.code if isinstance(err, ShareError) and type(err.code) is int else None
             _LOGGER.warning('Remote album response stage=%s type=%s code=%s', run.stage, type(err).__name__, code)
         _fail(run, 'error', 'unexpected_response')
-    changed = bool(run.added or run.removed or run.renamed or run.created)
+    changed = bool(run.upgraded or run.added or run.removed or run.renamed or run.created)
     return SyncResult(run.rec, run.added, run.removed, changed)
 
 
@@ -148,8 +151,9 @@ async def _sync(run: _Run, client: ShareClient, tz: tzinfo, confirm: bool) -> No
     await client.login()
     run.stage = 'album'
     remote = await client.album()
-    local = await run.io(_local_items, run.photo_dir, rec)
-    if (album_plan.VERSION_TRACKS_CONTENT and not confirm and rec.get('status') == 'ok' and rec.get('path')
+    local = await run.io(_local_items, run.photo_dir, rec, run.previews)
+    if ('permission' not in run.previews.values()
+            and album_plan.VERSION_TRACKS_CONTENT and not confirm and rec.get('status') == 'ok' and rec.get('path')
             and remote.id == rec.get('remote_album_id') and remote.name == rec.get('name')
             and remote.version == rec.get('version') and not rec.get('skipped')
             and len(local) == rec.get('photos')  # every synced file is still on disk
@@ -168,13 +172,21 @@ async def _sync(run: _Run, client: ShareClient, tz: tzinfo, confirm: bool) -> No
                   'source_host': urlsplit(parse_share_url(rec['url']).origin).netloc,
                   'version': remote.version, 'items': {str(k): v for k, v in local.items()},
                   'last_sync': now}
+    if run.previews:
+        run.marker['previews'] = run.previews
     run.folder = await run.io(_place_folder, run, remote, tz)
-    await _download(run, client, download)
+    # Permissions can change without an album version change. Never evict the
+    # current slide while waiting for a usable replacement.
+    upgrades = [i for i in listing if i.type in album_plan.PHOTO_TYPES
+                and run.previews.get(str(i.id)) == 'permission']
+    await _download(run, client, download + upgrades)
     await _delete(run, plan.delete)
     await run.io(write_marker, run.folder, run.marker)
     heic = 'thumbnails' if run.heic_thumbs else 'converted' if run.heic_converted else rec.get('heic')
+    denied = sum(reason == 'permission' for reason in run.previews.values())
+    rec.update(thumbnail_count=denied, decode_fallback='decode' in run.previews.values())
     rec.update(status='ok', error=None, remote_album_id=remote.id, name=remote.name, version=remote.version,
-               last_sync=now, mode=run.mode or rec.get('mode') or 'originals', heic=heic,
+               last_sync=now, mode='thumbnails' if denied else 'originals', heic=heic,
                photos=len(run.marker['items']), skipped=run.skipped, skipped_at=_skipped_at(run, rec))
 
 
@@ -203,15 +215,24 @@ def _owned(folder: Path, own: str) -> bool:
     return (read_marker(folder) or {}).get('album_id') == own
 
 
-def _local_items(photo_dir: Path, rec: dict) -> dict[int, str]:
+def _local_items(photo_dir: Path, rec: dict, previews: dict | None = None) -> dict[int, str]:
     """Marker entries whose file is still there; a missing file is fetched again."""
     path = rec.get('path')
     marker = read_marker(photo_dir / path) if path else None
     if not marker or marker.get('album_id') != rec['id'] or not isinstance(marker.get('items'), dict):
         return {}
     folder = photo_dir / path
-    return {int(k): v for k, v in marker['items'].items()
-            if _plain(v) and (folder / v).is_file()}
+    local = {int(k): v for k, v in marker['items'].items()
+             if _plain(v) and (folder / v).is_file()}
+    if previews is not None:
+        reasons = marker.get('previews')
+        if isinstance(reasons, dict):
+            previews.update({str(k): reasons[str(k)] for k in local
+                             if reasons.get(str(k)) in ('permission', 'decode')})
+        elif rec.get('mode') == 'thumbnails':
+            # 0.3.0 recorded only the album mode. Preserve existing files on denial.
+            previews.update({str(k): 'permission' for k in local})
+    return local
 
 
 def _plain(name) -> bool:
@@ -248,6 +269,10 @@ def _place_folder(run: _Run, remote: RemoteAlbum, tz: tzinfo) -> Path:
 async def _download(run: _Run, client: ShareClient, items: list[RemoteItem]) -> None:
     thumbs = False
     for item in items:
+        key = str(item.id)
+        upgrading = key in run.marker['items']
+        if upgrading and thumbs:
+            break  # all remaining items are upgrades on the same denied link
         if await run.io(free_bytes, run.photo_dir) < run.options.free_floor:
             raise _DiskFull
         if not thumbs:
@@ -255,6 +280,8 @@ async def _download(run: _Run, client: ShareClient, items: list[RemoteItem]) -> 
                 run.stage = 'original'
                 raw = await client.original(item)
             except NoDownload:
+                if upgrading:
+                    break
                 thumbs = True
         if thumbs:
             run.stage = 'thumbnail'
@@ -262,17 +289,24 @@ async def _download(run: _Run, client: ShareClient, items: list[RemoteItem]) -> 
         run.stage = 'conversion'
         data = await _convert(run, client, item, raw, thumbs)
         if data is None:
+            if upgrading:
+                continue  # existing slide remains usable and is labelled as a decode fallback
             run.skipped.append(item.id)
             run.failed_now = True
             continue
-        name = local_filename(item)
+        name = run.marker['items'][key] if upgrading else local_filename(item)
         run.stage = 'write'
         await run.io(write_photo, run.folder, name, data, item.time)
-        run.marker['items'][str(item.id)] = name
-        run.added += 1
+        run.marker['items'][key] = name
+        if thumbs:
+            run.previews[key] = 'permission'
+        if run.previews or upgrading:
+            run.marker['previews'] = run.previews
+        if upgrading:
+            run.upgraded = True
+        else:
+            run.added += 1
         await run.io(write_marker, run.folder, run.marker)
-    if items:
-        run.mode = 'thumbnails' if thumbs else 'originals'
 
 
 async def _convert(run: _Run, client: ShareClient, item: RemoteItem, raw: bytes, is_thumb: bool) -> bytes | None:
@@ -284,6 +318,11 @@ async def _convert(run: _Run, client: ShareClient, item: RemoteItem, raw: bytes,
         data = await _normalize(run, raw)
     except (album_image.HeifUnavailable, *_BAD_IMAGE) as err:
         if is_thumb:
+            return None
+        if str(item.id) in run.marker['items']:
+            # A failed decode must never downgrade an existing photo.
+            run.previews[str(item.id)] = 'decode'
+            run.heic_thumbs |= isinstance(err, album_image.HeifUnavailable)
             return None
         if isinstance(err, album_image.HeifUnavailable):
             run.heic_thumbs = True
@@ -300,9 +339,12 @@ async def _convert(run: _Run, client: ShareClient, item: RemoteItem, raw: bytes,
                     raise
                 return None
         try:
-            return await _normalize(run, thumb)
+            data = await _normalize(run, thumb)
+            run.previews[str(item.id)] = 'decode'
+            return data
         except (album_image.HeifUnavailable, *_BAD_IMAGE):
             return None
+    run.previews.pop(str(item.id), None)
     run.heic_converted |= album_image.is_heif(raw)
     return data
 
@@ -314,6 +356,9 @@ async def _normalize(run: _Run, raw: bytes) -> bytes:
 async def _delete(run: _Run, names: list[str]) -> None:
     for name in names:
         await run.io(remove_photo, run.folder, name)
+        for key, value in run.marker['items'].items():
+            if value == name:
+                run.previews.pop(key, None)
         run.marker['items'] = {k: v for k, v in run.marker['items'].items() if v != name}
         run.removed += 1
         await run.io(write_marker, run.folder, run.marker)

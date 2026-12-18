@@ -99,3 +99,10 @@ def test_month_suggestion_uses_local_time_and_keeps_assignment(portal):
     for invalid in ['2026-13', '1999-00', '../', '']:
         with pytest.raises(AlbumError):
             portal.assign(rec, {'title':'Test', 'period':invalid, 'auto':True})
+
+
+def test_library_reports_source_without_confusing_decode_with_permissions(portal):
+    rec = dict(id=JOB, name='Example', photos=3, url=URL, password='private', mode='originals')
+    assert portal.summary(rec)['source'] == 'originals'
+    assert portal.summary(dict(rec, mode='thumbnails'))['source'] == 'thumbnails'
+    assert portal.summary(dict(rec, heic='thumbnails'))['source'] == 'fallback'

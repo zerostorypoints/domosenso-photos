@@ -371,7 +371,7 @@ async def main():
             check(GPS_IFD not in exif and not exif.get_ifd(GPS_IFD), 'HEIC GPS kept')
         check(tree(hand) == hand_before, 'hand folder changed')
         check(issues.async_get_issue(DOMAIN, f'album_{aid}_path_collision') is not None, 'path collision issue missing')
-        check(fake.agents == {'domosenso-photos/0.3.0'}, f'unexpected User-Agent {fake.agents}')
+        check(fake.agents == {'domosenso-photos/0.3.1'}, f'unexpected User-Agent {fake.agents}')
         await check_sensor()
         check(sensor_count() == 2, 'sensor not 2 after two adds')
 
@@ -448,6 +448,10 @@ async def main():
         with Image.open(folder / 'IMG_0107_107.jpg') as thumb:
             check(thumb.size == (32, 24), 'thumbnail mode did not use the thumbnail')
         share.no_download = False
+        upgraded = (await call('album_sync', album_id=aid))['albums'][0]
+        check(upgraded['mode'] == 'originals', 'download permission change missed')
+        with Image.open(folder / 'IMG_0107_107.jpg') as full:
+            check(full.size == (64, 48), 'preview not replaced')
 
         # Remote rename moves the folder; the hand folder stays and the collision clears.
         share.name, share.version = 'Summer Trip Renamed', share.version + 1
